@@ -80,6 +80,20 @@ eval "$(titan completion bash)"
 
 `ssh` matches the access id exactly, or the access name or resource name with case ignored. It also matches the IP, or a tail of its octets: `105.226` matches `192.168.105.226`. `5.226` does not, and `192.168` does not. Zero matches stops. More than one match prints the rows and does not connect. Pass the access id when two rows share a name or an IP tail.
 
+## Windows desktop
+
+```bash
+titan rdp
+titan rdp 3
+titan rdp win-host
+```
+
+`titan rdp` lists protocol RDP (the Windows accesses). The same name, id, and IP rules as `titan ssh` apply. It opens a page on `127.0.0.1`. That page is the Guacamole desktop. Mouse and keyboard go to the Windows session. Copy on the Windows side is written to the local clipboard when the browser allows it. PAM applies the stored username and password. The PAM session token stays in the CLI process.
+
+The desktop size is the browser window size at connect time. Leave the `titan rdp` command running. Ctrl-C closes the local page and the PAM tunnel. File upload and download from the PAM side panel are not in this page.
+
+`titan ls` stays the SSH list. Tab on `titan rdp` offers the RDP access name, resource name, and full IP.
+
 The PAM proxy then asks for the VM username and password. If that server has a saved password, or a default password is set, titan types them when it sees `login:` / `username:` and then `Password:`. Otherwise you type them. Ctrl-C goes to that remote shell. Leave with `exit`. If the prompt never returns, stop the process from another terminal:
 
 ```bash

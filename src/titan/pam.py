@@ -187,7 +187,15 @@ def encode_verify_otp(otp: str, is_validate: bool) -> bytes:
     return writer.bytes()
 
 
+PROTOCOL_SSH = 1
+PROTOCOL_RDP = 2
+
+
 def encode_list_ssh(skip: int, limit: int) -> bytes:
+    return encode_list_accesses(PROTOCOL_SSH, skip, limit)
+
+
+def encode_list_accesses(protocol: int, skip: int, limit: int) -> bytes:
     writer = Writer()
     writer.message("getSelfAllowedAccess", CALL, 1)
     writer.field(STRUCT, 1)
@@ -195,7 +203,7 @@ def encode_list_ssh(skip: int, limit: int) -> bytes:
     writer.field(LIST, 1)
     writer.list(STRUCT, 1)
     writer.field(I32, 1)
-    writer.i32(1)
+    writer.i32(protocol)
     writer.stop()
     writer.field(LIST, 7)
     writer.list(STRUCT, 1)

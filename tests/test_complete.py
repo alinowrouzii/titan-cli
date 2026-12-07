@@ -68,6 +68,7 @@ def test_titan_tab_lists_commands_without_listing_servers():
         "logout",
         "ls",
         "ssh",
+        "rdp",
         "totp",
         "cred",
         "tunnel",

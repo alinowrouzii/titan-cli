@@ -19,7 +19,7 @@ titan = "titan.cli:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-titan = ["*.swift"]
+titan = ["*.swift", "*.js"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
