@@ -128,11 +128,13 @@ def desktop_page(ws_port: int) -> str:
 html, body { margin: 0; height: 100%%; background: #111; overflow: hidden; }
 #display { position: relative; width: 100vw; height: 100vh; background: #000; overflow: hidden; }
 #status { color: #eee; font: 14px sans-serif; padding: 16px; }
+#clip { position: fixed; top: 8px; right: 8px; z-index: 2; font: 13px sans-serif; }
 </style>
 <script src="/guacamole-common.js"></script>
 </head>
 <body>
 <div id="status">connecting</div>
+<button id="clip" type="button">Allow clipboard</button>
 <div id="display"></div>
 <script>
 (function () {
@@ -202,6 +204,15 @@ async function start() {
     if (state === 3) status.style.display = "none";
     if (state === 5) show("disconnected");
   };
+  var lastSent = "";
+  function sendClipboard(text) {
+    if (!text || text === lastSent) return;
+    lastSent = text;
+    var stream = client.createClipboardStream("text/plain");
+    var writer = new Guacamole.StringWriter(stream);
+    writer.sendText(text);
+    writer.sendEnd();
+  }
   client.onclipboard = function (stream, mimetype) {
     if (mimetype !== "text/plain") {
       stream.sendAck("unsupported", 256);
@@ -211,10 +222,39 @@ async function start() {
     var reader = new Guacamole.StringReader(stream);
     reader.ontext = function (text) { data += text; };
     reader.onend = function () {
+      lastSent = data;
       if (navigator.clipboard && navigator.clipboard.writeText)
-        navigator.clipboard.writeText(data);
+        navigator.clipboard.writeText(data).catch(function () {});
     };
     stream.sendAck("OK", 0);
+  };
+  document.addEventListener("paste", function (event) {
+    var text = event.clipboardData && event.clipboardData.getData("text/plain");
+    if (text) sendClipboard(text);
+  });
+  function watchClipboard() {
+    if (!navigator.clipboard || !navigator.clipboard.readText)
+      return Promise.resolve(false);
+    return navigator.clipboard.readText().then(function (text) {
+      if (text && text !== lastSent) sendClipboard(text);
+      return true;
+    }).catch(function () { return false; });
+  }
+  document.getElementById("clip").onclick = function () {
+    if (!navigator.clipboard || !navigator.clipboard.readText) {
+      show("clipboard blocked");
+      return;
+    }
+    navigator.clipboard.readText().then(function (text) {
+      if (text) sendClipboard(text);
+      if (text && navigator.clipboard.writeText)
+        return navigator.clipboard.writeText(text);
+    }).then(function () {
+      document.getElementById("clip").style.display = "none";
+      setInterval(watchClipboard, 1000);
+    }).catch(function () {
+      show("clipboard blocked");
+    });
   };
   client.connect("token=" + guacToken);
 }

@@ -128,6 +128,9 @@ def test_desktop_page_uses_local_tunnel_and_omits_pam_token():
     assert "Guacamole.Mouse" in html
     assert "Guacamole.Keyboard" in html
     assert "client.connect(" in html
+    assert "createClipboardStream" in html
+    assert "readText" in html
+    assert "Allow clipboard" in html
     assert "pam-secret" not in html
 
 
