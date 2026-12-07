@@ -14,6 +14,7 @@ from titan.rdp import (
     pam_origin,
     parse_guac_token,
     rdp_token_url,
+    tunnel_token,
     upstream_rdp_url,
 )
 
@@ -115,6 +116,10 @@ def test_fetch_rdp_token_sends_session_token_and_returns_body():
     assert seen["timeout"] == 30
 
 
+def test_tunnel_token_keeps_base64_plus():
+    assert tunnel_token("/rdp-proxy?token=ab+c/d%3D%3D") == "ab+c/d=="
+
+
 def test_desktop_page_uses_local_tunnel_and_omits_pam_token():
     html = desktop_page(8765)
     assert "ws://127.0.0.1:8765/rdp-proxy" in html
@@ -184,7 +189,8 @@ def test_bridge_forwards_with_pam_origin():
         seen["origin"] = connection.request.headers["Origin"]
         seen["path"] = connection.request.path
         seen["sub"] = connection.subprotocol
-        connection.send("ready")
+        seen["ext"] = connection.request.headers.get("Sec-WebSocket-Extensions")
+        connection.send(b"5.ready;")
         for message in connection:
             seen["inbound"] = message
             break
@@ -206,7 +212,9 @@ def test_bridge_forwards_with_pam_origin():
             "ws://127.0.0.1:%d/rdp-proxy?token=guac-token" % desk.ws_port,
             subprotocols=["guacamole"],
         ) as client:
-            assert client.recv(timeout=2) == "ready"
+            got = client.recv(timeout=2)
+            assert isinstance(got, str)
+            assert got == "5.ready;"
             client.send("ping")
             for _ in range(20):
                 if seen.get("inbound") == "ping":
@@ -221,6 +229,7 @@ def test_bridge_forwards_with_pam_origin():
     assert seen["path"] == "/rdp-proxy?token=guac-token"
     assert seen["sub"] == "guacamole"
     assert seen["inbound"] == "ping"
+    assert not seen["ext"] or "deflate" not in seen["ext"].lower()
 
 
 def test_rdp_tab_lists_rdp_rows_only():

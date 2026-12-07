@@ -8,7 +8,7 @@ from titan.accesses import Access
 from titan.config import tunnels_path
 from titan.tunnels import load_tunnels
 
-COMMANDS = ("login", "logout", "ls", "ssh", "totp", "cred", "tunnel")
+COMMANDS = ("login", "logout", "ls", "ssh", "rdp", "totp", "cred", "tunnel")
 TOTP_COMMANDS = ("set", "delete")
 CRED_COMMANDS = ("set", "default", "delete")
 TUNNEL_COMMANDS = ("run", "save", "ls", "show", "rm")
@@ -31,7 +31,12 @@ complete -F _titan_complete titan
 """
 
 
-def candidates(words: Sequence[str], cword: int, load_rows: Loader) -> List[str]:
+def candidates(
+    words: Sequence[str],
+    cword: int,
+    load_rows: Loader,
+    load_rdp: Loader = None,
+) -> List[str]:
     if cword <= 0:
         return []
     if cword == 1:
@@ -40,6 +45,8 @@ def candidates(words: Sequence[str], cword: int, load_rows: Loader) -> List[str]
     command = words[1] if len(words) > 1 else ""
     if command == "ssh":
         return _ssh_candidates(words, cword, load_rows)
+    if command == "rdp":
+        return _rdp_candidates(words, cword, load_rdp or load_rows)
     if command == "totp" and cword == 2:
         current = words[2] if len(words) > 2 else ""
         return _prefix(TOTP_COMMANDS, current)
@@ -66,6 +73,13 @@ def _tunnel_candidates(words: Sequence[str], cword: int) -> List[str]:
     except RuntimeError:
         return []
     return _prefix(names, current)
+
+
+def _rdp_candidates(words: Sequence[str], cword: int, load_rows: Loader) -> List[str]:
+    if cword != 2:
+        return []
+    current = words[cword] if cword < len(words) else ""
+    return _prefix(_server_words(load_rows()), current)
 
 
 def _ssh_candidates(words: Sequence[str], cword: int, load_rows: Loader) -> List[str]:

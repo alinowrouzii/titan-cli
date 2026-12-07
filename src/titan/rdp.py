@@ -14,7 +14,7 @@ import uuid
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Optional
-from urllib.parse import parse_qs, urlencode, urlparse
+from urllib.parse import parse_qs, unquote, urlencode, urlparse
 
 import urllib.error
 import urllib.request
@@ -61,6 +61,15 @@ def parse_guac_token(body: bytes) -> str:
 def pam_origin(base_url: str) -> str:
     parsed = urlparse(base_url)
     return "%s://%s" % (parsed.scheme, parsed.netloc)
+
+
+def tunnel_token(path: str) -> str:
+    """Guacamole token from a websocket path. Keep '+' ; it is base64, not a space."""
+    query = urlparse(path).query
+    for part in query.split("&"):
+        if part.startswith("token="):
+            return unquote(part[len("token=") :])
+    return ""
 
 
 def upstream_rdp_url(base_url: str, guac_token: str) -> str:
@@ -117,7 +126,7 @@ def desktop_page(ws_port: int) -> str:
 <title>titan rdp</title>
 <style>
 html, body { margin: 0; height: 100%%; background: #111; overflow: hidden; }
-#display { width: 100vw; height: 100vh; background: #000; }
+#display { position: relative; width: 100vw; height: 100vh; background: #000; overflow: hidden; }
 #status { color: #eee; font: 14px sans-serif; padding: 16px; }
 </style>
 <script src="/guacamole-common.js"></script>
@@ -126,6 +135,29 @@ html, body { margin: 0; height: 100%%; background: #111; overflow: hidden; }
 <div id="status">connecting</div>
 <div id="display"></div>
 <script>
+(function () {
+  var Raw = window.WebSocket;
+  function Socket(url, protocols) {
+    var ws = protocols === undefined ? new Raw(url) : new Raw(url, protocols);
+    ws.binaryType = "arraybuffer";
+    var desc = Object.getOwnPropertyDescriptor(Raw.prototype, "onmessage");
+    Object.defineProperty(ws, "onmessage", {
+      configurable: true,
+      set: function (fn) {
+        desc.set.call(ws, function (event) {
+          var data = event.data;
+          if (data instanceof ArrayBuffer)
+            data = new TextDecoder("utf-8").decode(data);
+          fn({ data: data });
+        });
+      },
+      get: function () { return desc.get.call(ws); }
+    });
+    return ws;
+  }
+  Socket.prototype = Raw.prototype;
+  window.WebSocket = Socket;
+})();
 const tunnelUrl = "%s";
 const status = document.getElementById("status");
 function show(text) {
@@ -143,16 +175,29 @@ async function start() {
   const guacToken = (await response.text()).trim();
   const tunnel = new Guacamole.WebSocketTunnel(tunnelUrl);
   const client = new Guacamole.Client(tunnel);
-  const display = client.getDisplay().getElement();
+  const guacDisplay = client.getDisplay();
+  const display = guacDisplay.getElement();
   document.getElementById("display").appendChild(display);
   const mouse = new Guacamole.Mouse(display);
   mouse.onmousedown = mouse.onmouseup = mouse.onmousemove = function (state) {
-    client.sendMouseState(state);
+    client.sendMouseState(state, true);
   };
+  guacDisplay.onresize = function (width, height) {
+    var box = document.getElementById("display");
+    var scale = Math.min(box.clientWidth / width, box.clientHeight / height);
+    if (scale > 0 && isFinite(scale)) guacDisplay.scale(scale);
+  };
+  guacDisplay.oncursor = function (canvas, x, y) {
+    mouse.setCursor(canvas, x, y);
+  };
+  guacDisplay.showCursor(false);
   const keyboard = new Guacamole.Keyboard(document);
   keyboard.onkeydown = function (keysym) { client.sendKeyEvent(1, keysym); };
   keyboard.onkeyup = function (keysym) { client.sendKeyEvent(0, keysym); };
-  client.onerror = function () { show("connection failed"); };
+  client.onerror = function (status) {
+    var detail = status && (status.message || status.code);
+    show(detail ? "connection failed: " + detail : "connection failed");
+  };
   client.onstatechange = function (state) {
     if (state === 3) status.style.display = "none";
     if (state === 5) show("disconnected");
@@ -213,7 +258,8 @@ class Desktop:
             self.host,
             0,
             subprotocols=["guacamole"],
-            max_size=8 * 1024 * 1024,
+            compression=None,
+            max_size=None,
         )
         self.ws_port = self._ws.socket.getsockname()[1]
         handler = _handler_for(self)
@@ -240,7 +286,7 @@ class Desktop:
 
         request = getattr(browser, "request", None)
         path = request.path if request is not None else ""
-        guac = parse_qs(urlparse(path).query).get("token", [""])[0]
+        guac = tunnel_token(path)
         if not guac:
             browser.close(1008, "missing token")
             return
@@ -252,7 +298,9 @@ class Desktop:
                 origin=pam_origin(self.base_url),
                 subprotocols=["guacamole"],
                 ssl=ssl_ctx,
-                max_size=8 * 1024 * 1024,
+                compression=None,
+                max_size=None,
+                user_agent_header=None,
             )
         except Exception:
             browser.close(1011, "pam tunnel failed")
@@ -320,11 +368,18 @@ def launch_rdp(base_url: str, pam_token: str, access_id: str) -> int:
         desk.stop()
 
 
+def _as_text(message) -> str:
+    """Guacamole instructions are text. A binary frame is the same UTF-8."""
+    if isinstance(message, str):
+        return message
+    return bytes(message).decode("utf-8")
+
+
 def _relay(left, right) -> None:
     def pump(src, dst) -> None:
         try:
             for message in src:
-                dst.send(message)
+                dst.send(_as_text(message))
         except Exception:
             pass
         finally:

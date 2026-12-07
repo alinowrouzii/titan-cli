@@ -1,4 +1,4 @@
-"""titan login, titan ls, titan ssh, titan cred, titan tunnel."""
+"""titan login, titan ls, titan ssh, titan rdp, titan cred, titan tunnel."""
 
 from __future__ import annotations
 
@@ -34,13 +34,15 @@ from titan.credentials import (
     set_default,
 )
 from titan.pam import (
+    PROTOCOL_RDP,
+    PROTOCOL_SSH,
     VERIFY_OTP,
     PamError,
     SessionExpired,
     decode_access_list,
     decode_login,
     decode_providers,
-    encode_list_ssh,
+    encode_list_accesses,
     encode_login,
     encode_logout,
     encode_providers,
@@ -48,6 +50,7 @@ from titan.pam import (
     post_thrift,
     require_authenticated,
 )
+from titan.rdp import launch_rdp
 from titan.migration import accounts_in_text, choose_account, secret_base32
 from titan.qrscan import read_qr_payload
 from titan.totp import load_totp, save_totp, totp_candidates
@@ -146,6 +149,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     tunnel_show.add_argument("name", help="tunnel alias")
     tunnel_rm = tunnel_sub.add_parser("rm", help="Delete a saved tunnel")
     tunnel_rm.add_argument("name", help="tunnel alias")
+    rdp = sub.add_parser("rdp", help="Open a Windows desktop in the browser")
+    rdp.add_argument(
+        "target",
+        nargs="?",
+        help="server number, access id, name, or IP. omit to pick from the list",
+    )
     ssh = sub.add_parser("ssh")
     ssh.add_argument(
         "target",
@@ -191,6 +200,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             return cmd_completion_candidates(args.payload)
         if args.cmd == "tunnel":
             return cmd_tunnel(args)
+        if args.cmd == "rdp":
+            return cmd_rdp(args.target)
         return cmd_ssh(args.target, args.forwards or [])
     except SessionExpired as exc:
         print(exc, file=sys.stderr)
@@ -339,7 +350,7 @@ def cmd_completion_candidates(payload: Sequence[str]) -> int:
             args = args[1:]
         cword = int(args[0])
         words = args[1:]
-        for line in candidates(words, cword, _load_accesses):
+        for line in candidates(words, cword, _load_accesses, _load_rdp_accesses):
             print(line)
     except Exception:
         return 0
@@ -384,6 +395,47 @@ def cmd_tunnel(args: argparse.Namespace) -> int:
     save_tunnels(path, store)
     print("saved %s" % path)
     return 0
+
+
+def cmd_rdp(target: Optional[str]) -> int:
+    rows = _load_accesses_for(PROTOCOL_RDP)
+    access, code = _pick_access(rows, target)
+    if code:
+        return code
+    return launch_rdp(base_url(), _token(), access.id)
+
+
+def _pick_access(rows: List[Access], target: Optional[str]):
+    if not target:
+        for index, access in enumerate(rows, start=1):
+            print("%d\t%s" % (index, format_row(access)))
+        print("type one server number")
+        try:
+            typed = input("server: ")
+        except (EOFError, KeyboardInterrupt):
+            print()
+            return None, 130
+        number = parse_one_server(typed, len(rows))
+        return rows[number - 1], 0
+    if target.isdigit():
+        number = int(target)
+        if number < 1 or number > len(rows):
+            print(
+                "server %s is outside 1-%d" % (target, len(rows)),
+                file=sys.stderr,
+            )
+            return None, 1
+        return rows[number - 1], 0
+    hits = resolve(rows, target)
+    if not hits:
+        print("no access matches %s" % target, file=sys.stderr)
+        return None, 1
+    if len(hits) > 1:
+        print("more than one match:", file=sys.stderr)
+        for access in hits:
+            print(format_row(access), file=sys.stderr)
+        return None, 1
+    return hits[0], 0
 
 
 def cmd_ssh(target: Optional[str], forwards: Sequence[tuple]) -> int:
@@ -543,7 +595,15 @@ def _token() -> str:
     return str(session["token"])
 
 
+def _load_rdp_accesses() -> List[Access]:
+    return _load_accesses_for(PROTOCOL_RDP)
+
+
 def _load_accesses() -> List[Access]:
+    return _load_accesses_for(PROTOCOL_SSH)
+
+
+def _load_accesses_for(protocol: int) -> List[Access]:
     token = _token()
     host = base_url() + "/api/identity/accesses"
     skip = 0
@@ -551,7 +611,7 @@ def _load_accesses() -> List[Access]:
     total = None
     while total is None or len(found) < total:
         page_total, hits = decode_access_list(
-            post_thrift(host, encode_list_ssh(skip, PAGE), token=token)
+            post_thrift(host, encode_list_accesses(protocol, skip, PAGE), token=token)
         )
         total = page_total
         if not hits:
