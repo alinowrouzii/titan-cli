@@ -127,6 +127,21 @@ type a number to kill that tunnel
 
 Type a number and Enter to close that listen and its connections. Ctrl-C closes every tunnel and returns the terminal. A saved VM password is typed for you. A shell prompt that ends in `$`, `#`, `%`, or `❯` starts the forwarder even when the login questions never appeared. After 15 seconds the password typing stops, the VM is shown, and the keyboard works. Without a saved password, you log in at the VM prompt, then the list replaces the shell.
 
+## Copy files
+
+`titan scp` publishes the VM ssh port on a free local port, runs the system `scp` against `127.0.0.1`, and closes the port when `scp` exits.
+
+```bash
+titan scp ./file 105.226:/tmp/file
+titan scp -r ./dir 105.226:/tmp/dir
+titan scp 105.226:/tmp/file ./file
+titan scp user@105.226:/tmp/file ./file
+titan scp ./a ./b 105.226:/tmp/
+titan scp ./file 105.226:/tmp/file -- -C
+```
+
+The host is the same target as `titan ssh`: list number, access id, name, full IP, or a tail such as `105.226`. No `user@` uses the saved VM username. A saved password logs in the forward. That password is passed to `scp` when the scp user is the saved username. A different `user@`, or no saved password, makes `scp` ask. With no saved password the forward login uses the terminal first. One remote path. It is either the destination or the only source. Options after `--` go to `scp`.
+
 ## Saved tunnels
 
 Name a forward once, run it later. Aliases live in `~/.config/titan/tunnels.json` (CLI or hand-edit).
@@ -201,4 +216,5 @@ This tells PAM to drop the session and deletes `~/.config/titan/session.json`. T
 | `~/.config/titan/session.json` | PAM token. Removed by `titan logout`. |
 | `~/.config/titan/totp` | TOTP secret. Removed by `titan totp delete`. |
 | `~/.config/titan/credentials.json` | VM usernames and passwords. Not removed by `titan logout`. Removed only by `titan cred delete`. |
+| `~/.config/titan/known_hosts` | SSH host keys for `titan scp`, keyed by VM IP. |
 | `~/.cache/titan/qrscan` | Mac QR scanner binary. No secret. |

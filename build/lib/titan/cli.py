@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import argparse
+import difflib
 import getpass
+import inspect
 import sys
 import urllib.error
 import uuid
@@ -70,6 +72,44 @@ from titan.tunnels import (
 PAGE = 100
 
 
+_PARSER_TAKES_SUGGEST = "suggest_on_error" in inspect.signature(
+    argparse.ArgumentParser.__init__
+).parameters
+
+
+def _closest_command(typed: str, choices) -> Optional[str]:
+    if not isinstance(typed, str) or not choices or typed in choices:
+        return None
+    names = [name for name in choices if isinstance(name, str)]
+    found = difflib.get_close_matches(typed, names, n=1, cutoff=0.6)
+    return found[0] if found else None
+
+
+class _Parser(argparse.ArgumentParser):
+    def __init__(self, *args, **kwargs):
+        self._similar = None
+        if _PARSER_TAKES_SUGGEST:
+            kwargs["suggest_on_error"] = False
+        super().__init__(*args, **kwargs)
+
+    def _check_value(self, action, value):
+        self._similar = None
+        missed = (
+            isinstance(action, argparse._SubParsersAction)
+            and value not in action.choices
+        )
+        if missed:
+            self._similar = _closest_command(value, action.choices)
+        super()._check_value(action, value)
+
+    def error(self, message):
+        similar = self._similar
+        self._similar = None
+        if similar:
+            message = f"{message}\n\nThe most similar command is\n\t{similar}"
+        super().error(message)
+
+
 class _RememberForward(argparse.Action):
     def __call__(self, parser, namespace, values, option_string=None):
         found = getattr(namespace, self.dest)
@@ -80,7 +120,7 @@ class _RememberForward(argparse.Action):
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
-    parser = argparse.ArgumentParser(
+    parser = _Parser(
         prog="titan",
         epilog=INSTALL_HINT,
         formatter_class=argparse.RawDescriptionHelpFormatter,

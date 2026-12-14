@@ -1128,15 +1128,61 @@ def _take_lines(fd: int, buf: bytes) -> Tuple[bytes, List[str]]:
     return buf, messages
 
 
-def run_forward(url: str, origin: str, credential: Optional[dict], specs) -> int:
-    if not sys.stdin.isatty() or not sys.stdout.isatty():
+def drive_job(link, pump, job, timeout: float = 30.0, clock: Optional[Callable[[], float]] = None) -> int:
+    clock = time.monotonic if clock is None else clock
+    deadline = clock() + timeout
+    thread = None
+    try:
+        while True:
+            row = link.table.get(1)
+            if row is None or row.status == "fail":
+                reason = row.reason if row is not None else ""
+                raise RuntimeError(reason or "forward did not open")
+            if row.status == "conns":
+                break
+            if clock() >= deadline:
+                raise RuntimeError("forward did not open")
+            pump(0.05)
+        port = link.listeners[row.id].getsockname()[1]
+        box = {"code": 1, "exc": None}
+
+        def runner() -> None:
+            try:
+                box["code"] = job(port)
+            except BaseException as exc:
+                box["exc"] = exc
+
+        thread = threading.Thread(target=runner, name="titan-scp", daemon=True)
+        thread.start()
+        while thread.is_alive():
+            pump(0.05)
+        thread.join()
+        if box["exc"] is not None:
+            raise box["exc"]
+        return 1 if box["code"] is None else box["code"]
+    finally:
+        link.drop_all()
+        for listener in list(link.listeners.values()):
+            try:
+                listener.close()
+            except OSError:
+                pass
+        link.listeners.clear()
+        if thread is not None and thread.is_alive():
+            thread.join(timeout=5)
+
+
+def run_forward(url: str, origin: str, credential: Optional[dict], specs, job=None) -> int:
+    if job is None and (not sys.stdin.isatty() or not sys.stdout.isatty()):
         raise RuntimeError("titan ssh needs a terminal")
+    if job is not None and credential is None and not sys.stdin.isatty():
+        raise RuntimeError("titan scp needs a terminal")
     from websockets.sync.client import connect
 
     from titan.tls import unverified_context
 
     fd = sys.stdin.fileno()
-    old = termios.tcgetattr(fd)
+    old = termios.tcgetattr(fd) if sys.stdin.isatty() else None
     try:
         try:
             with connect(
@@ -1146,7 +1192,7 @@ def run_forward(url: str, origin: str, credential: Optional[dict], specs) -> int
                 max_size=None,
                 open_timeout=20,
             ) as ws:
-                return _session(ws, fd, old, credential, specs)
+                return _session(ws, fd, old, credential, specs, job)
         except KeyboardInterrupt:
             return 0
         except RuntimeError:
@@ -1154,10 +1200,11 @@ def run_forward(url: str, origin: str, credential: Optional[dict], specs) -> int
         except Exception as exc:
             raise RuntimeError(_fail_text(exc)) from exc
     finally:
-        termios.tcsetattr(fd, termios.TCSADRAIN, old)
+        if old is not None:
+            termios.tcsetattr(fd, termios.TCSADRAIN, old)
 
 
-def _session(ws, fd: int, old, credential: Optional[dict], specs) -> int:
+def _session(ws, fd: int, old, credential: Optional[dict], specs, job=None) -> int:
     incoming: queue.Queue = queue.Queue()
 
     def reader() -> None:
@@ -1201,6 +1248,10 @@ def _session(ws, fd: int, old, credential: Optional[dict], specs) -> int:
             if link is None:
                 manual = credential is None or boot.phase == "prompt"
                 if manual and not raw:
+                    if not sys.stdin.isatty():
+                        raise RuntimeError(
+                            "titan scp needs a terminal" if job is not None else "titan ssh needs a terminal"
+                        )
                     tty.setraw(fd)
                     raw = True
                 if manual and _mirror_stdin(fd, ws):
@@ -1228,6 +1279,28 @@ def _session(ws, fd: int, old, credential: Optional[dict], specs) -> int:
                 wire_buf = _feed_link(link, b"", boot.rest)
                 link.start()
                 _send_wire(ws, link.take_send())
+                if job is not None:
+                    if link.all_failed():
+                        row = link.table.get(1)
+                        raise RuntimeError((row.reason if row else "") or "forward did not open")
+
+                    def pump(timeout):
+                        nonlocal wire_buf
+                        link.poll(timeout)
+                        while True:
+                            try:
+                                item = incoming.get_nowait()
+                            except queue.Empty:
+                                break
+                            if isinstance(item, BaseException):
+                                raise RuntimeError(_fail_text(item))
+                            wire_buf = _feed_link(link, wire_buf, _as_bytes(item))
+                        _send_wire(ws, link.take_send())
+
+                    try:
+                        return drive_job(link, pump, job)
+                    finally:
+                        _send_wire(ws, link.take_send())
                 shown = link.table.render()
                 painted = paint(sys.stdout, 0, shown)
                 if link.all_failed():

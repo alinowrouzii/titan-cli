@@ -34,3 +34,7 @@ def credentials_path() -> Path:
 
 def tunnels_path() -> Path:
     return Path.home() / ".config" / "titan" / "tunnels.json"
+
+
+def known_hosts_path() -> Path:
+    return Path.home() / ".config" / "titan" / "known_hosts"
