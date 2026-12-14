@@ -1,4 +1,4 @@
-"""titan login, titan ls, titan ssh, titan rdp, titan cred, titan tunnel."""
+"""titan login, titan ls, titan ssh, titan scp, titan rdp, titan cred, titan tunnel."""
 
 from __future__ import annotations
 
@@ -57,6 +57,7 @@ from titan.migration import accounts_in_text, choose_account, secret_base32
 from titan.qrscan import read_qr_payload
 from titan.totp import load_totp, save_totp, totp_candidates
 from titan.forward import parse_local_forward, parse_port_pair, run_forward
+from titan.scp import parse_scp_args, run_scp
 from titan.shell import run_shell, ssh_proxy_url, terminal_size
 from titan.tunnels import (
     delete_tunnel,
@@ -120,6 +121,16 @@ class _RememberForward(argparse.Action):
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
+    raw = list(sys.argv[1:] if argv is None else argv)
+    if raw[:1] == ["scp"]:
+        try:
+            return cmd_scp(raw[1:])
+        except SessionExpired as exc:
+            print(exc, file=sys.stderr)
+            return 1
+        except (AuthError, PamError, RuntimeError) as exc:
+            print(exc, file=sys.stderr)
+            return 1
     parser = _Parser(
         prog="titan",
         epilog=INSTALL_HINT,
@@ -195,6 +206,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         nargs="?",
         help="server number, access id, name, or IP. omit to pick from the list",
     )
+    sub.add_parser("scp", help="Copy files through the VM ssh port")
     ssh = sub.add_parser("ssh")
     ssh.add_argument(
         "target",
@@ -216,7 +228,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         metavar="REMOTE:LOCAL",
         help="listen on the VM, dial that port on the laptop",
     )
-    args = parser.parse_args(list(argv) if argv is not None else None)
+    args = parser.parse_args(raw)
     try:
         if args.cmd == "login":
             return cmd_login()
@@ -476,6 +488,47 @@ def _pick_access(rows: List[Access], target: Optional[str]):
             print(format_row(access), file=sys.stderr)
         return None, 1
     return hits[0], 0
+
+
+def cmd_scp(words: Sequence[str]) -> int:
+    if list(words) in (["-h"], ["--help"]):
+        print(
+            "\n".join(
+                [
+                    "usage: titan scp [-r] local [local ...] [user@]target:path",
+                    "       titan scp [-r] [user@]target:path local",
+                    "       titan scp ... -- scp-options",
+                    "",
+                    "target matches titan ssh. No user@ uses the saved VM username.",
+                    "A saved password is passed to scp when the user matches.",
+                    "Otherwise scp asks.",
+                ]
+            )
+        )
+        return 0
+    try:
+        request = parse_scp_args(words)
+    except ValueError as exc:
+        print(exc, file=sys.stderr)
+        return 2
+    rows = _load_accesses()
+    access, code = _pick_access(rows, request.remote.target)
+    if code:
+        return code
+    cred = credential_for(load_credentials(credentials_path()), access.id)
+    user = request.remote.user or (cred or {}).get("username") or ""
+    if not user:
+        print(
+            "no VM username. pass user@target:path or titan cred set",
+            file=sys.stderr,
+        )
+        return 1
+    alias = access.resource_ip or access.id
+    token = _token()
+    host = base_url()
+    cols, rows_n = terminal_size()
+    url = ssh_proxy_url(host, token, access.id, cols, rows_n, uuid.uuid4().hex)
+    return run_scp(url, host, cred, alias, user, request)
 
 
 def cmd_ssh(target: Optional[str], forwards: Sequence[tuple]) -> int:

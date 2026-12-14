@@ -8,7 +8,7 @@ from titan.accesses import Access
 from titan.config import tunnels_path
 from titan.tunnels import load_tunnels
 
-COMMANDS = ("login", "logout", "ls", "ssh", "rdp", "totp", "cred", "tunnel")
+COMMANDS = ("login", "logout", "ls", "ssh", "scp", "rdp", "totp", "cred", "tunnel")
 TOTP_COMMANDS = ("set", "delete")
 CRED_COMMANDS = ("set", "default", "delete")
 TUNNEL_COMMANDS = ("run", "save", "ls", "show", "rm")
@@ -45,6 +45,8 @@ def candidates(
     command = words[1] if len(words) > 1 else ""
     if command == "ssh":
         return _ssh_candidates(words, cword, load_rows)
+    if command == "scp":
+        return _scp_candidates(words, cword, load_rows)
     if command == "rdp":
         return _rdp_candidates(words, cword, load_rdp or load_rows)
     if command == "totp" and cword == 2:
@@ -79,6 +81,18 @@ def _rdp_candidates(words: Sequence[str], cword: int, load_rows: Loader) -> List
     if cword != 2:
         return []
     current = words[cword] if cword < len(words) else ""
+    return _prefix(_server_words(load_rows()), current)
+
+
+def _scp_candidates(words: Sequence[str], cword: int, load_rows: Loader) -> List[str]:
+    current = words[cword] if cword < len(words) else ""
+    before = list(words[2:cword])
+    if "--" in before:
+        return []
+    if current.startswith("-"):
+        return _prefix(("-r",), current)
+    if ":" in current:
+        return []
     return _prefix(_server_words(load_rows()), current)
 
 
